@@ -1,0 +1,96 @@
+# Buildkite CI for Navidrome.
+# Each step pins the project's toolchain versions (Go from go.mod: 1.27, Node from .nvmrc: 24)
+# via the official Docker images, and runs on one Linux amd64 hosted agent.
+agents:
+  queue: "linux-large"
+
+steps:
+  # --- Rank 1: tests that need only the code ---
+  - label: ":go: Go tests"
+    key: "go-test"
+    command:
+      - "export GOMODCACHE=$$PWD/.cache/go-mod GOCACHE=$$PWD/.cache/go-build"
+      - "go test -shuffle=on -tags netgo,sqlite_fts5 $$(go list ./... | grep -v '/plugins$$')"
+    plugins:
+      - docker#v5.11.0:
+          image: "golang:1.27"
+          environment:
+            - "CGO_ENABLED=1"
+    cache:
+      paths:
+        - ".cache/go-mod"
+        - ".cache/go-build"
+      name: "go-test"
+
+  - label: ":javascript: JS tests"
+    key: "js-test"
+    command:
+      - "cd ui"
+      - "export npm_config_cache=$$PWD/.cache/npm"
+      - "npm ci"
+      - "npm test"
+    plugins:
+      - docker#v5.11.0:
+          image: "node:24"
+    cache:
+      paths:
+        - "ui/.cache/npm"
+      name: "npm-test"
+
+  # --- Rank 2: compile / build ---
+  - label: ":go: Go build"
+    key: "go-build"
+    command:
+      - "export GOMODCACHE=$$PWD/.cache/go-mod GOCACHE=$$PWD/.cache/go-build"
+      - "go build -tags netgo,sqlite_fts5 ./..."
+    plugins:
+      - docker#v5.11.0:
+          image: "golang:1.27"
+          environment:
+            - "CGO_ENABLED=1"
+    cache:
+      paths:
+        - ".cache/go-mod"
+        - ".cache/go-build"
+      name: "go-build"
+
+  - label: ":react: UI build"
+    key: "ui-build"
+    command:
+      - "cd ui"
+      - "export npm_config_cache=$$PWD/.cache/npm"
+      - "npm ci"
+      - "npm run build"
+    plugins:
+      - docker#v5.11.0:
+          image: "node:24"
+    cache:
+      paths:
+        - "ui/.cache/npm"
+      name: "npm-build"
+
+  # --- Rank 3: lint / formatting ---
+  - label: ":eslint: JS lint & format"
+    key: "js-lint"
+    command:
+      - "cd ui"
+      - "export npm_config_cache=$$PWD/.cache/npm"
+      - "npm ci"
+      - "npm run check-formatting"
+      - "npm run lint"
+    plugins:
+      - docker#v5.11.0:
+          image: "node:24"
+    cache:
+      paths:
+        - "ui/.cache/npm"
+      name: "npm-lint"
+
+  - label: ":earth_africa: i18n validation"
+    key: "i18n"
+    command:
+      - "apt-get update -qq && apt-get install -y -qq jq >/dev/null"
+      - "./.github/workflows/validate-translations.sh"
+    plugins:
+      - docker#v5.11.0:
+          image: "debian:bookworm-slim"
