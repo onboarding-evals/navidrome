@@ -94,3 +94,57 @@ steps:
     plugins:
       - docker#v5.11.0:
           image: "debian:bookworm-slim"
+
+  # --- Rank 1: Go plugin tests (WASM) ---
+  - label: ":electric_plug: Go plugin tests"
+    key: "go-plugins"
+    command:
+      - "export GOMODCACHE=$$PWD/.cache/go-mod GOCACHE=$$PWD/.cache/go-build"
+      - "go test -tags netgo,sqlite_fts5 ./plugins/..."
+    plugins:
+      - docker#v5.11.0:
+          image: "golang:1.27"
+          environment:
+            - "CGO_ENABLED=1"
+    cache:
+      paths:
+        - ".cache/go-mod"
+        - ".cache/go-build"
+      name: "go-plugins"
+
+  # --- Rank 3: Go lint (custom golangci-lint built from tools/) ---
+  - label: ":golangci-lint: Go lint"
+    key: "go-lint"
+    command:
+      - "apt-get update -qq && apt-get install -y -qq make curl >/dev/null"
+      - "export GOMODCACHE=$$PWD/.cache/go-mod GOCACHE=$$PWD/.cache/go-build"
+      - "for d in tools/*/; do (cd \"$$d\" && go test ./...) || exit 1; done"
+      - "make lint"
+    plugins:
+      - docker#v5.11.0:
+          image: "golang:1.27"
+          environment:
+            - "CGO_ENABLED=1"
+    cache:
+      paths:
+        - ".cache/go-mod"
+        - ".cache/go-build"
+      name: "go-lint"
+
+  # --- Rank 3: OpenAPI spec lint ---
+  - label: ":lint-roller: OpenAPI lint"
+    key: "api-lint"
+    command:
+      - "apt-get update -qq && apt-get install -y -qq make >/dev/null"
+      - "export GOMODCACHE=$$PWD/.cache/go-mod GOCACHE=$$PWD/.cache/go-build"
+      - "make api-lint"
+    plugins:
+      - docker#v5.11.0:
+          image: "golang:1.27"
+          environment:
+            - "CGO_ENABLED=1"
+    cache:
+      paths:
+        - ".cache/go-mod"
+        - ".cache/go-build"
+      name: "api-lint"
