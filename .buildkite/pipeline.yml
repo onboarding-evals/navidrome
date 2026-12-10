@@ -1,0 +1,243 @@
+# Buildkite CI for the navidrome fork.
+#
+# Mirrors the test / build / lint checks that .github/workflows/pipeline.yml
+# runs on pull requests, as a per-check Buildkite pipeline.
+#
+# Each step pins the project's own toolchain versions through official container
+# images (Go 1.27 from go.mod, Node v24 from .nvmrc) so it does not depend on
+# whatever the hosted agent happens to have. Containers run as root, which the
+# project's permission tests detect and skip (os.Geteuid() == 0).
+#
+# Notes for maintainers:
+#   * The docker plugin mounts the checkout at /workdir and runs each command
+#     there with `sh -e`.
+#   * Buildkite interpolates $VAR in this file at upload time; shell variables
+#     meant for runtime are written as $$VAR so the agent leaves them intact.
+#   * No dependency caching: the hosted cache did not restore across builds
+#     (the mounted cache volume came up empty on each run), so it was removed
+#     rather than left in as dead weight.
+
+agents:
+  queue: "linux-medium"
+
+steps:
+  # ---------------------------------------------------------------- rank 1: tests
+  - label: ":golang: Test Go code"
+    key: "test-go"
+    timeout_in_minutes: 40
+    agents:
+      queue: "linux-large"
+    plugins:
+      - docker#v5.12.0:
+          image: "golang:1.27"
+          environment:
+            - "GOFLAGS=-buildvcs=false"
+            - "CGO_ENABLED=1"
+    command: |
+      git config --global --add safe.directory '*'
+      go mod download
+      pkgs=$$(go list ./... | grep -v '/plugins$$')
+      go test -shuffle=on -tags netgo,sqlite_fts5 -race $$pkgs
+      cd plugins/cmd/ndpgen
+      go test -shuffle=on .
+      go build -o ndpgen .
+      ./ndpgen --help
+
+  - label: ":golang: Test Go plugins"
+    key: "test-go-plugins"
+    timeout_in_minutes: 40
+    agents:
+      queue: "linux-large"
+    plugins:
+      - docker#v5.12.0:
+          image: "golang:1.27"
+          environment:
+            - "GOFLAGS=-buildvcs=false"
+            - "CGO_ENABLED=1"
+    command: |
+      git config --global --add safe.directory '*'
+      go mod download
+      go tool ginkgo -p -race -tags netgo,sqlite_fts5 ./plugins/
+
+  - label: ":javascript: Test JS code"
+    key: "test-js"
+    timeout_in_minutes: 25
+    agents:
+      queue: "linux-medium"
+    plugins:
+      - docker#v5.12.0:
+          image: "node:24"
+          environment:
+            - "NODE_OPTIONS=--max_old_space_size=4096"
+    command: |
+      cd ui
+      npm ci
+      npm test
+
+  # ------------------------------------------------------- rank 2: build / typecheck
+  - label: ":golang: Build Go"
+    key: "build-go"
+    timeout_in_minutes: 25
+    agents:
+      queue: "linux-medium"
+    plugins:
+      - docker#v5.12.0:
+          image: "golang:1.27"
+          environment:
+            - "GOFLAGS=-buildvcs=false"
+            - "CGO_ENABLED=1"
+    command: |
+      git config --global --add safe.directory '*'
+      go mod download
+      go build -tags netgo,sqlite_fts5 ./...
+
+  - label: ":vite: Build JS"
+    key: "build-js"
+    timeout_in_minutes: 25
+    agents:
+      queue: "linux-medium"
+    plugins:
+      - docker#v5.12.0:
+          image: "node:24"
+          environment:
+            - "NODE_OPTIONS=--max_old_space_size=4096"
+    command: |
+      cd ui
+      npm ci
+      npm run build
+
+  - label: ":typescript: Type-check JS"
+    key: "type-check-js"
+    timeout_in_minutes: 20
+    agents:
+      queue: "linux-medium"
+    plugins:
+      - docker#v5.12.0:
+          image: "node:24"
+    command: |
+      cd ui
+      npm ci
+      npm run type-check
+
+  # ------------------------------------------------------- rank 3: lint / formatting
+  - label: ":golangci-lint: Lint Go code"
+    key: "lint-go"
+    timeout_in_minutes: 25
+    agents:
+      queue: "linux-large"
+    plugins:
+      - docker#v5.12.0:
+          image: "golang:1.27"
+          environment:
+            - "GOFLAGS=-buildvcs=false"
+            - "CGO_ENABLED=1"
+    command: |
+      git config --global --add safe.directory '*'
+      make lint
+
+  - label: ":eslint: Lint JS code"
+    key: "lint-js"
+    timeout_in_minutes: 20
+    agents:
+      queue: "linux-medium"
+    plugins:
+      - docker#v5.12.0:
+          image: "node:24"
+    command: |
+      cd ui
+      npm ci
+      npm run check-formatting
+      npm run lint
+
+  - label: ":earth_africa: Lint i18n files"
+    key: "i18n-lint"
+    timeout_in_minutes: 10
+    agents:
+      queue: "linux-small"
+    plugins:
+      - docker#v5.12.0:
+          image: "alpine:3.22"
+    command: |
+      apk add --no-cache bash jq
+      for f in resources/i18n/*.json; do jq empty "$$f"; done
+      bash ./.github/workflows/validate-translations.sh -v
+
+  - label: ":go: Test custom linters"
+    key: "lint-tools"
+    timeout_in_minutes: 15
+    agents:
+      queue: "linux-medium"
+    plugins:
+      - docker#v5.12.0:
+          image: "golang:1.27"
+          environment:
+            - "GOFLAGS=-buildvcs=false"
+            - "CGO_ENABLED=1"
+    command: |
+      git config --global --add safe.directory '*'
+      for d in tools/*/; do (cd "$$d" && go test ./...) || exit 1; done
+
+  - label: ":openapi: Lint OpenAPI spec"
+    key: "api-lint"
+    timeout_in_minutes: 15
+    agents:
+      queue: "linux-medium"
+    plugins:
+      - docker#v5.12.0:
+          image: "golang:1.27"
+          environment:
+            - "GOFLAGS=-buildvcs=false"
+            - "CGO_ENABLED=1"
+    command: |
+      git config --global --add safe.directory '*'
+      make api-lint
+
+  - label: ":gofmt: Verify formatting (goimports + go mod tidy)"
+    key: "format-check"
+    timeout_in_minutes: 15
+    agents:
+      queue: "linux-medium"
+    plugins:
+      - docker#v5.12.0:
+          image: "golang:1.27"
+          environment:
+            - "GOFLAGS=-buildvcs=false"
+    command: |
+      git config --global --add safe.directory '*'
+      go run golang.org/x/tools/cmd/goimports@latest -w $$(find . -name '*.go' | grep -v '_gen.go$$' | grep -v '.pb.go$$')
+      go mod tidy
+      git status --porcelain
+      test -z "$$(git status --porcelain)" || { echo 'Run "make format" and commit the changes'; exit 1; }
+
+  # ----------------------------------------------------------- rank 4: migration gate
+  - label: ":database: Validate DB migrations"
+    key: "validate-migrations"
+    timeout_in_minutes: 10
+    agents:
+      queue: "linux-small"
+    plugins:
+      - docker#v5.12.0:
+          image: "alpine:3.22"
+    command: |
+      apk add --no-cache bash git
+      git config --global --add safe.directory '*'
+      git fetch --no-tags origin master
+      BASE_REF=origin/master bash ./.github/workflows/validate-migrations.sh
+
+  # ------------------------------------------------------- rank 7: container build
+  - label: ":docker: Build Docker binary (linux/amd64, no push)"
+    key: "docker-build"
+    timeout_in_minutes: 45
+    agents:
+      queue: "linux-large"
+    command: |
+      git config --global --add safe.directory '*'
+      GIT_SHA=$$(git rev-parse --short HEAD)
+      docker buildx build \
+        --platform linux/amd64 \
+        --build-arg GIT_SHA=$$GIT_SHA \
+        --build-arg GIT_TAG=v0.0.0-SNAPSHOT \
+        --target binary \
+        --output type=local,dest=./binaries \
+        .
+      ls -lR ./binaries
