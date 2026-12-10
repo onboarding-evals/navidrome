@@ -210,3 +210,103 @@ steps:
       apk add --no-cache bash jq
       for f in resources/i18n/*.json; do jq empty "$$f"; done
       bash ./.github/workflows/validate-translations.sh -v
+
+  - label: ":go: Test custom linters"
+    key: "lint-tools"
+    timeout_in_minutes: 15
+    agents:
+      queue: "linux-medium"
+    plugins:
+      - docker#v5.12.0:
+          image: "golang:1.27"
+          environment:
+            - "GOFLAGS=-buildvcs=false"
+            - "GOCACHE=/workdir/.gocache/build"
+            - "GOMODCACHE=/workdir/.gocache/mod"
+            - "CGO_ENABLED=1"
+    cache:
+      name: "go-lint-tools"
+      paths:
+        - ".gocache/mod"
+        - ".gocache/build"
+    command: |
+      git config --global --add safe.directory '*'
+      for d in tools/*/; do (cd "$$d" && go test ./...) || exit 1; done
+
+  - label: ":openapi: Lint OpenAPI spec"
+    key: "api-lint"
+    timeout_in_minutes: 15
+    agents:
+      queue: "linux-medium"
+    plugins:
+      - docker#v5.12.0:
+          image: "golang:1.27"
+          environment:
+            - "GOFLAGS=-buildvcs=false"
+            - "GOCACHE=/workdir/.gocache/build"
+            - "GOMODCACHE=/workdir/.gocache/mod"
+            - "CGO_ENABLED=1"
+    cache:
+      name: "go-api-lint"
+      paths:
+        - ".gocache/mod"
+        - ".gocache/build"
+    command: |
+      git config --global --add safe.directory '*'
+      make api-lint
+
+  - label: ":gofmt: Verify formatting (goimports + go mod tidy)"
+    key: "format-check"
+    timeout_in_minutes: 15
+    agents:
+      queue: "linux-medium"
+    plugins:
+      - docker#v5.12.0:
+          image: "golang:1.27"
+          environment:
+            - "GOFLAGS=-buildvcs=false"
+            - "GOCACHE=/workdir/.gocache/build"
+            - "GOMODCACHE=/workdir/.gocache/mod"
+            - "CGO_ENABLED=1"
+    cache:
+      name: "go-format"
+      paths:
+        - ".gocache/mod"
+        - ".gocache/build"
+    command: |
+      git config --global --add safe.directory '*'
+      go run golang.org/x/tools/cmd/goimports@latest -w $$(find . -name '*.go' | grep -v '_gen.go$$' | grep -v '.pb.go$$')
+      go mod tidy
+      git status --porcelain
+      test -z "$$(git status --porcelain)" || { echo 'Run "make format" and commit the changes'; exit 1; }
+
+  - label: ":database: Validate DB migrations"
+    key: "validate-migrations"
+    timeout_in_minutes: 10
+    agents:
+      queue: "linux-small"
+    plugins:
+      - docker#v5.12.0:
+          image: "alpine:3.22"
+    command: |
+      apk add --no-cache bash git
+      git config --global --add safe.directory '*'
+      git fetch --no-tags origin master
+      BASE_REF=origin/master bash ./.github/workflows/validate-migrations.sh
+
+  - label: ":docker: Build Docker binary (linux/amd64, no push)"
+    key: "docker-build"
+    timeout_in_minutes: 45
+    agents:
+      queue: "linux-large"
+    command: |
+      git config --global --add safe.directory '*'
+      GIT_SHA=$$(git rev-parse --short HEAD)
+      docker buildx build \
+        --platform linux/amd64 \
+        --build-arg GIT_SHA=$$GIT_SHA \
+        --build-arg GIT_TAG=v0.0.0-SNAPSHOT \
+        --target binary \
+        --output type=local,dest=./binaries \
+        .
+      ls -lR ./binaries
