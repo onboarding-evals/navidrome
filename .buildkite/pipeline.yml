@@ -260,19 +260,15 @@ steps:
     timeout_in_minutes: 15
     agents:
       queue: "linux-medium"
+    # No dependency cache here on purpose: this step asserts a clean working
+    # tree, so the Go caches stay at their default paths outside the checkout.
+    # A cache mounted inside /workdir would show up as an untracked .gocache/
+    # and would also make goimports try to rewrite read-only module sources.
     plugins:
       - docker#v5.12.0:
           image: "golang:1.27"
           environment:
             - "GOFLAGS=-buildvcs=false"
-            - "GOCACHE=/workdir/.gocache/build"
-            - "GOMODCACHE=/workdir/.gocache/mod"
-            - "CGO_ENABLED=1"
-    cache:
-      name: "go-format"
-      paths:
-        - ".gocache/mod"
-        - ".gocache/build"
     command: |
       git config --global --add safe.directory '*'
       go run golang.org/x/tools/cmd/goimports@latest -w $$(find . -name '*.go' | grep -v '_gen.go$$' | grep -v '.pb.go$$')
