@@ -1,8 +1,7 @@
 # Buildkite CI for the navidrome fork.
 #
 # Mirrors the test / build / lint checks that .github/workflows/pipeline.yml
-# runs on pull requests. This file covers ranks 1-3: unit tests, compile/build,
-# type-check and lint/format.
+# runs on pull requests, as a per-check Buildkite pipeline.
 #
 # Each step pins the project's own toolchain versions through official container
 # images (Go 1.27 from go.mod, Node v24 from .nvmrc) so it does not depend on
@@ -10,10 +9,13 @@
 # project's permission tests detect and skip (os.Geteuid() == 0).
 #
 # Notes for maintainers:
-#   * The docker plugin mounts the checkout at /workdir, so dependency caches
-#     are pointed there (not /workspace) to line up with the `cache:` mounts.
+#   * The docker plugin mounts the checkout at /workdir and runs each command
+#     there with `sh -e`.
 #   * Buildkite interpolates $VAR in this file at upload time; shell variables
 #     meant for runtime are written as $$VAR so the agent leaves them intact.
+#   * No dependency caching: the hosted cache did not restore across builds
+#     (the mounted cache volume came up empty on each run), so it was removed
+#     rather than left in as dead weight.
 
 agents:
   queue: "linux-medium"
@@ -30,14 +32,7 @@ steps:
           image: "golang:1.27"
           environment:
             - "GOFLAGS=-buildvcs=false"
-            - "GOCACHE=/workdir/.gocache/build"
-            - "GOMODCACHE=/workdir/.gocache/mod"
             - "CGO_ENABLED=1"
-    cache:
-      name: "go-test"
-      paths:
-        - ".gocache/mod"
-        - ".gocache/build"
     command: |
       git config --global --add safe.directory '*'
       go mod download
@@ -58,15 +53,7 @@ steps:
           image: "golang:1.27"
           environment:
             - "GOFLAGS=-buildvcs=false"
-            - "GOCACHE=/workdir/.gocache/build"
-            - "GOMODCACHE=/workdir/.gocache/mod"
             - "CGO_ENABLED=1"
-    cache:
-      name: "go-plugins"
-      paths:
-        - ".gocache/mod"
-        - ".gocache/build"
-        - "plugins/testdata/.wazero-cache"
     command: |
       git config --global --add safe.directory '*'
       go mod download
@@ -82,11 +69,6 @@ steps:
           image: "node:24"
           environment:
             - "NODE_OPTIONS=--max_old_space_size=4096"
-            - "npm_config_cache=/workdir/.npmcache"
-    cache:
-      name: "npm-test"
-      paths:
-        - ".npmcache"
     command: |
       cd ui
       npm ci
@@ -103,14 +85,7 @@ steps:
           image: "golang:1.27"
           environment:
             - "GOFLAGS=-buildvcs=false"
-            - "GOCACHE=/workdir/.gocache/build"
-            - "GOMODCACHE=/workdir/.gocache/mod"
             - "CGO_ENABLED=1"
-    cache:
-      name: "go-build"
-      paths:
-        - ".gocache/mod"
-        - ".gocache/build"
     command: |
       git config --global --add safe.directory '*'
       go mod download
@@ -126,11 +101,6 @@ steps:
           image: "node:24"
           environment:
             - "NODE_OPTIONS=--max_old_space_size=4096"
-            - "npm_config_cache=/workdir/.npmcache"
-    cache:
-      name: "npm-build"
-      paths:
-        - ".npmcache"
     command: |
       cd ui
       npm ci
@@ -144,12 +114,6 @@ steps:
     plugins:
       - docker#v5.12.0:
           image: "node:24"
-          environment:
-            - "npm_config_cache=/workdir/.npmcache"
-    cache:
-      name: "npm-typecheck"
-      paths:
-        - ".npmcache"
     command: |
       cd ui
       npm ci
@@ -166,14 +130,7 @@ steps:
           image: "golang:1.27"
           environment:
             - "GOFLAGS=-buildvcs=false"
-            - "GOCACHE=/workdir/.gocache/build"
-            - "GOMODCACHE=/workdir/.gocache/mod"
             - "CGO_ENABLED=1"
-    cache:
-      name: "go-lint"
-      paths:
-        - ".gocache/mod"
-        - ".gocache/build"
     command: |
       git config --global --add safe.directory '*'
       make lint
@@ -186,12 +143,6 @@ steps:
     plugins:
       - docker#v5.12.0:
           image: "node:24"
-          environment:
-            - "npm_config_cache=/workdir/.npmcache"
-    cache:
-      name: "npm-lint"
-      paths:
-        - ".npmcache"
     command: |
       cd ui
       npm ci
@@ -221,14 +172,7 @@ steps:
           image: "golang:1.27"
           environment:
             - "GOFLAGS=-buildvcs=false"
-            - "GOCACHE=/workdir/.gocache/build"
-            - "GOMODCACHE=/workdir/.gocache/mod"
             - "CGO_ENABLED=1"
-    cache:
-      name: "go-lint-tools"
-      paths:
-        - ".gocache/mod"
-        - ".gocache/build"
     command: |
       git config --global --add safe.directory '*'
       for d in tools/*/; do (cd "$$d" && go test ./...) || exit 1; done
@@ -243,14 +187,7 @@ steps:
           image: "golang:1.27"
           environment:
             - "GOFLAGS=-buildvcs=false"
-            - "GOCACHE=/workdir/.gocache/build"
-            - "GOMODCACHE=/workdir/.gocache/mod"
             - "CGO_ENABLED=1"
-    cache:
-      name: "go-api-lint"
-      paths:
-        - ".gocache/mod"
-        - ".gocache/build"
     command: |
       git config --global --add safe.directory '*'
       make api-lint
@@ -260,10 +197,6 @@ steps:
     timeout_in_minutes: 15
     agents:
       queue: "linux-medium"
-    # No dependency cache here on purpose: this step asserts a clean working
-    # tree, so the Go caches stay at their default paths outside the checkout.
-    # A cache mounted inside /workdir would show up as an untracked .gocache/
-    # and would also make goimports try to rewrite read-only module sources.
     plugins:
       - docker#v5.12.0:
           image: "golang:1.27"
@@ -276,6 +209,7 @@ steps:
       git status --porcelain
       test -z "$$(git status --porcelain)" || { echo 'Run "make format" and commit the changes'; exit 1; }
 
+  # ----------------------------------------------------------- rank 4: migration gate
   - label: ":database: Validate DB migrations"
     key: "validate-migrations"
     timeout_in_minutes: 10
@@ -290,6 +224,7 @@ steps:
       git fetch --no-tags origin master
       BASE_REF=origin/master bash ./.github/workflows/validate-migrations.sh
 
+  # ------------------------------------------------------- rank 7: container build
   - label: ":docker: Build Docker binary (linux/amd64, no push)"
     key: "docker-build"
     timeout_in_minutes: 45
