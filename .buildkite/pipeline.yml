@@ -8,6 +8,12 @@
 # images (Go 1.27 from go.mod, Node v24 from .nvmrc) so it does not depend on
 # whatever the hosted agent happens to have. Containers run as root, which the
 # project's permission tests detect and skip (os.Geteuid() == 0).
+#
+# Notes for maintainers:
+#   * The docker plugin mounts the checkout at /workdir, so dependency caches
+#     are pointed there (not /workspace) to line up with the `cache:` mounts.
+#   * Buildkite interpolates $VAR in this file at upload time; shell variables
+#     meant for runtime are written as $$VAR so the agent leaves them intact.
 
 agents:
   queue: "linux-medium"
@@ -24,8 +30,8 @@ steps:
           image: "golang:1.27"
           environment:
             - "GOFLAGS=-buildvcs=false"
-            - "GOCACHE=/workspace/.gocache/build"
-            - "GOMODCACHE=/workspace/.gocache/mod"
+            - "GOCACHE=/workdir/.gocache/build"
+            - "GOMODCACHE=/workdir/.gocache/mod"
             - "CGO_ENABLED=1"
     cache:
       name: "go-test"
@@ -33,11 +39,10 @@ steps:
         - ".gocache/mod"
         - ".gocache/build"
     command: |
-      set -e
       git config --global --add safe.directory '*'
       go mod download
-      pkgs=$(go list ./... | grep -v '/plugins$')
-      go test -shuffle=on -tags netgo,sqlite_fts5 -race $pkgs
+      pkgs=$$(go list ./... | grep -v '/plugins$$')
+      go test -shuffle=on -tags netgo,sqlite_fts5 -race $$pkgs
       cd plugins/cmd/ndpgen
       go test -shuffle=on .
       go build -o ndpgen .
@@ -53,8 +58,8 @@ steps:
           image: "golang:1.27"
           environment:
             - "GOFLAGS=-buildvcs=false"
-            - "GOCACHE=/workspace/.gocache/build"
-            - "GOMODCACHE=/workspace/.gocache/mod"
+            - "GOCACHE=/workdir/.gocache/build"
+            - "GOMODCACHE=/workdir/.gocache/mod"
             - "CGO_ENABLED=1"
     cache:
       name: "go-plugins"
@@ -63,7 +68,6 @@ steps:
         - ".gocache/build"
         - "plugins/testdata/.wazero-cache"
     command: |
-      set -e
       git config --global --add safe.directory '*'
       go mod download
       go tool ginkgo -p -race -tags netgo,sqlite_fts5 ./plugins/
@@ -78,13 +82,12 @@ steps:
           image: "node:24"
           environment:
             - "NODE_OPTIONS=--max_old_space_size=4096"
-            - "npm_config_cache=/workspace/.npmcache"
+            - "npm_config_cache=/workdir/.npmcache"
     cache:
       name: "npm-test"
       paths:
         - ".npmcache"
     command: |
-      set -e
       cd ui
       npm ci
       npm test
@@ -100,8 +103,8 @@ steps:
           image: "golang:1.27"
           environment:
             - "GOFLAGS=-buildvcs=false"
-            - "GOCACHE=/workspace/.gocache/build"
-            - "GOMODCACHE=/workspace/.gocache/mod"
+            - "GOCACHE=/workdir/.gocache/build"
+            - "GOMODCACHE=/workdir/.gocache/mod"
             - "CGO_ENABLED=1"
     cache:
       name: "go-build"
@@ -109,7 +112,6 @@ steps:
         - ".gocache/mod"
         - ".gocache/build"
     command: |
-      set -e
       git config --global --add safe.directory '*'
       go mod download
       go build -tags netgo,sqlite_fts5 ./...
@@ -124,13 +126,12 @@ steps:
           image: "node:24"
           environment:
             - "NODE_OPTIONS=--max_old_space_size=4096"
-            - "npm_config_cache=/workspace/.npmcache"
+            - "npm_config_cache=/workdir/.npmcache"
     cache:
       name: "npm-build"
       paths:
         - ".npmcache"
     command: |
-      set -e
       cd ui
       npm ci
       npm run build
@@ -144,13 +145,12 @@ steps:
       - docker#v5.12.0:
           image: "node:24"
           environment:
-            - "npm_config_cache=/workspace/.npmcache"
+            - "npm_config_cache=/workdir/.npmcache"
     cache:
       name: "npm-typecheck"
       paths:
         - ".npmcache"
     command: |
-      set -e
       cd ui
       npm ci
       npm run type-check
@@ -166,8 +166,8 @@ steps:
           image: "golang:1.27"
           environment:
             - "GOFLAGS=-buildvcs=false"
-            - "GOCACHE=/workspace/.gocache/build"
-            - "GOMODCACHE=/workspace/.gocache/mod"
+            - "GOCACHE=/workdir/.gocache/build"
+            - "GOMODCACHE=/workdir/.gocache/mod"
             - "CGO_ENABLED=1"
     cache:
       name: "go-lint"
@@ -175,7 +175,6 @@ steps:
         - ".gocache/mod"
         - ".gocache/build"
     command: |
-      set -e
       git config --global --add safe.directory '*'
       make lint
 
@@ -188,13 +187,12 @@ steps:
       - docker#v5.12.0:
           image: "node:24"
           environment:
-            - "npm_config_cache=/workspace/.npmcache"
+            - "npm_config_cache=/workdir/.npmcache"
     cache:
       name: "npm-lint"
       paths:
         - ".npmcache"
     command: |
-      set -e
       cd ui
       npm ci
       npm run check-formatting
@@ -209,7 +207,6 @@ steps:
       - docker#v5.12.0:
           image: "alpine:3.22"
     command: |
-      set -e
       apk add --no-cache bash jq
-      for f in resources/i18n/*.json; do jq empty "$f"; done
+      for f in resources/i18n/*.json; do jq empty "$$f"; done
       bash ./.github/workflows/validate-translations.sh -v
